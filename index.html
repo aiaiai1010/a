@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>加速度センサ表示 & CSV保存（iOS/Safari対応）</title>
+  <style>
+    :root { --bg:#f7f7f8; --fg:#111; --card:#fff; --muted:#666; --ok:#16a34a; --warn:#b45309; --err:#b91c1c; }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans JP",Arial; background:var(--bg); color:var(--fg)}
+    header{position:sticky;top:0;z-index:10;background:var(--card);border-bottom:1px solid #e5e7eb;padding:12px 16px}
+    h1{font-size:18px;margin:0}
+    main{display:grid;gap:12px;padding:12px;max-width:900px;margin:0 auto}
+    .row{display:grid;grid-template-columns:1fr;gap:12px}
+    @media (min-width:720px){ .row{grid-template-columns:1fr 1fr} }
+    .card{background:var(--card);border:1px solid #e5e7eb;border-radius:16px;box-shadow:0 1px 2px rgba(0,0,0,.04);padding:12px}
+    .controls{display:flex;flex-wrap:wrap;gap:8px}
+    button,select,label,input[type="checkbox"],input[type="number"]{font:inherit}
+    button{border:1px solid #e5e7eb;background:#fff;padding:10px 14px;border-radius:12px;cursor:pointer}
+    button.primary{background:#111;color:#fff;border-color:#111}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .status{font-size:14px;color:var(--muted)}
+    table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    th,td{border-bottom:1px solid #eee;padding:6px 8px;text-align:right}
+    th:nth-child(1),td:nth-child(1){text-align:left}
+    canvas{width:100%;height:160px;background:#fff;border-radius:12px;border:1px solid #e5e7eb}
+    .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid #e5e7eb}
+    .ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--err)}
+    details summary{cursor:pointer}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>加速度センサ表示 & CSV保存（iOS/Safari対応）</h1>
+    <div class="status" id="status">未開始（iOSはユーザー操作での許可が必要）</div>
+  </header>
+  <main>
+    <section class="card">
+      <div class="controls">
+        <button id="btnStart" class="primary">センサ許可 → 開始</button>
+        <button id="btnStop" disabled>停止</button>
+        <span class="pill" id="hz">0.0 Hz</span>
+        <label class="pill" style="border:none">サンプリング間隔目安: <span id="interval">-</span> ms</label>
+      </div>
+      <details style="margin-top:8px">
+        <summary>iOSの注意</summary>
+        <ul style="margin:6px 0 0 18px;padding:0;line-height:1.6">
+          <li>HTTPS（またはlocalhost）で開いてください。</li>
+          <li>iOS Safariでは最初にボタンを押して<span class="pill">デバイスモーションの許可</span>が必要です。</li>
+          <li>省電力/画面OFF時は計測が止まる場合があります。</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="row">
+      <div class="card">
+        <h2 style="margin:0 0 8px;font-size:16px">現在値（加速度）</h2>
+        <table>
+          <thead>
+            <tr><th>軸</th><th>acc.x</th><th>acc.y</th><th>acc.z</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>（重力除く）</td><td id="ax">-</td><td id="ay">-</td><td id="az">-</td></tr>
+          </tbody>
+        </table>
+        <table style="margin-top:6px">
+          <thead>
+            <tr><th>軸</th><th>accG.x</th><th>accG.y</th><th>accG.z</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>（重力含む）</td><td id="agx">-</td><td id="agy">-</td><td id="agz">-</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 8px;font-size:16px">現在値（回転レート）</h2>
+        <table>
+          <thead>
+            <tr><th>成分</th><th>alpha</th><th>beta</th><th>gamma</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>rotationRate</td><td id="ral">-</td><td id="rbe">-</td><td id="rga">-</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin:0 0 8px;font-size:16px">ライブグラフ（acc.x / acc.y / acc.z）</h2>
+      <canvas id="plot" width="800" height="160"></canvas>
+    </section>
+
+    <section class="card">
+      <h2 style="margin:0 0 8px;font-size:16px">記録 & CSV</h2>
+      <div class="controls" style="margin-bottom:8px">
+        <label><input type="checkbox" id="pauseWhenHidden" checked /> 画面が非表示のとき一時停止</label>
+        <label style="margin-left:12px">最大行数: <input id="maxRows" type="number" min="100" step="100" value="60000" style="width:7em" /></label>
+      </div>
+      <div class="controls">
+        <button id="btnRec">記録開始</button>
+        <button id="btnRecPause" disabled>一時停止</button>
+        <button id="btnRecClear" disabled>クリア</button>
+        <button id="btnDownload" disabled>CSVダウンロード</button>
+        <span class="status" id="recStat">未記録</span>
+      </div>
+      <details style="margin-top:8px">
+        <summary>CSV列の説明</summary>
+        <div style="font-size:14px;color:#444;line-height:1.7">
+          <code>time_iso, elapsed_ms, acc_x, acc_y, acc_z, accG_x, accG_y, accG_z, rot_alpha, rot_beta, rot_gamma, interval_ms</code>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    // ====== 要素参照 ======
+    const statusEl = document.getElementById('status');
+    const hzEl = document.getElementById('hz');
+    const intervalEl = document.getElementById('interval');
+    const axEl = document.getElementById('ax');
+    const ayEl = document.getElementById('ay');
+    const azEl = document.getElementById('az');
+    const agxEl = document.getElementById('agx');
+    const agyEl = document.getElementById('agy');
+    const agzEl = document.getElementById('agz');
+    const ralEl = document.getElementById('ral');
+    const rbeEl = document.getElementById('rbe');
+    const rgaEl = document.getElementById('rga');
+
+    const btnStart = document.getElementById('btnStart');
+    const btnStop = document.getElementById('btnStop');
+    const btnRec = document.getElementById('btnRec');
+    const btnRecPause = document.getElementById('btnRecPause');
+    const btnRecClear = document.getElementById('btnRecClear');
+    const btnDownload = document.getElementById('btnDownload');
+    const recStat = document.getElementById('recStat');
+    const pauseWhenHidden = document.getElementById('pauseWhenHidden');
+    const maxRowsInput = document.getElementById('maxRows');
+
+    // ====== グラフ用 ======
+    const canvas = document.getElementById('plot');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const historyLen = 400; // 表示する最新サンプル数
+    const histX = new Array(historyLen).fill(0);
+    const histY = new Array(historyLen).fill(0);
+    const histZ = new Array(historyLen).fill(0);
+
+    function pushHistory(x,y,z){
+      histX.push(x ?? 0); histY.push(y ?? 0); histZ.push(z ?? 0);
+      if(histX.length>historyLen){histX.shift(); histY.shift(); histZ.shift();}
+    }
+
+    function drawPlot(){
+      ctx.clearRect(0,0,W,H);
+      // 軸
+      ctx.save();
+      ctx.globalAlpha = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); // 0ライン
+      ctx.stroke();
+      ctx.restore();
+
+      const series = [histX, histY, histZ];
+      const labels = ['x','y','z'];
+      const minVal = -15, maxVal = 15; // 加速度目安（m/s^2）。±1g ≈ 9.8
+      const toY = v => H - (v - minVal) / (maxVal - minVal) * H;
+
+      for(let s=0;s<3;s++){
+        ctx.beginPath();
+        const arr = series[s];
+        for(let i=0;i<arr.length;i++){
+          const x = i/(historyLen-1)*W;
+          const y = toY(arr[i]);
+          if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        }
+        ctx.stroke(); // 色はデフォルト（要件に合わせ指定しない）
+      }
+
+      // 凡例（右上）
+      ctx.fillStyle = '#000';
+      ctx.fillText('x / y / z', W-70, 12);
+    }
+
+    // ====== センサ処理 ======
+    let started = false;
+    let logging = false;
+    let paused = false;
+    let motionHandler = null;
+    let lastTs = null; // 前回イベントの時刻（performance.now）
+    let emaHz = 0; // 平滑化したHz表示
+
+    const rows = [];
+
+    function fmt(n){
+      if(n===null || n===undefined || Number.isNaN(n)) return '';
+      return Number(n).toFixed(6);
+    }
+
+    function updateStatus(msg, cls){
+      statusEl.textContent = msg;
+      statusEl.className = 'status ' + (cls||'');
+    }
+
+    async function startSensors(){
+      try{
+        // iOS 13+ ではユーザー操作内での許可が必要
+        if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+          const perm = await DeviceMotionEvent.requestPermission();
+          if (perm !== 'granted') {
+            updateStatus('デバイスモーションの許可が得られませんでした（iOSの設定を確認）', 'err');
+            return;
+          }
+        }
+        // 既に開始していれば一旦解除
+        stopSensors();
+        motionHandler = (ev)=>{
+          const t = performance.now();
+          const dt = lastTs ? (t - lastTs) : NaN;
+          lastTs = t;
+          if(!Number.isNaN(dt)){
+            const hz = 1000/dt;
+            emaHz = emaHz ? (emaHz*0.9 + hz*0.1) : hz;
+            hzEl.textContent = emaHz.toFixed(1) + ' Hz';
+            intervalEl.textContent = dt.toFixed(1);
+          }
+
+          const a = ev.acceleration || {};
+          const ag = ev.accelerationIncludingGravity || {};
+          const rr = ev.rotationRate || {};
+
+          // UI表示
+          axEl.textContent = fmt(a.x);
+          ayEl.textContent = fmt(a.y);
+          azEl.textContent = fmt(a.z);
+          agxEl.textContent = fmt(ag.x);
+          agyEl.textContent = fmt(ag.y);
+          agzEl.textContent = fmt(ag.z);
+          ralEl.textContent = fmt(rr.alpha);
+          rbeEl.textContent = fmt(rr.beta);
+          rgaEl.textContent = fmt(rr.gamma);
+
+          pushHistory(a.x, a.y, a.z);
+          drawPlot();
+
+          // 記録
+          const docHidden = document.hidden && pauseWhenHidden.checked;
+          if(logging && !paused && !docHidden){
+            if(rows.length < Number(maxRowsInput.value)){
+              rows.push([
+                new Date().toISOString(),
+                t.toFixed(3),
+                fmt(a.x), fmt(a.y), fmt(a.z),
+                fmt(ag.x), fmt(ag.y), fmt(ag.z),
+                fmt(rr.alpha), fmt(rr.beta), fmt(rr.gamma),
+                Number.isFinite(dt) ? dt.toFixed(3) : ''
+              ].join(','));
+            } else {
+              // 上限に達したら自動停止
+              logging = false;
+              updateRecStat();
+              alert('最大行数に達したため記録を停止しました。CSVをダウンロードしてください。');
+            }
+          }
+        };
+        window.addEventListener('devicemotion', motionHandler, { passive:true });
+        started = true;
+        btnStart.disabled = true;
+        btnStop.disabled = false;
+        updateStatus('計測中', 'ok');
+      }catch(err){
+        console.error(err);
+        updateStatus('エラー: ' + err.message, 'err');
+      }
+    }
+
+    function stopSensors(){
+      if(motionHandler){
+        window.removeEventListener('devicemotion', motionHandler);
+        motionHandler = null;
+      }
+      started = false;
+      hzEl.textContent = '0.0 Hz';
+      intervalEl.textContent = '-';
+      btnStart.disabled = false;
+      btnStop.disabled = true;
+      updateStatus('停止中');
+    }
+
+    function updateRecStat(){
+      const lines = rows.length.toLocaleString();
+      if(logging){
+        recStat.textContent = paused ? `一時停止中（${lines} 行）` : `記録中（${lines} 行）`;
+      }else{
+        recStat.textContent = rows.length ? `停止中（${lines} 行）` : '未記録';
+      }
+      btnDownload.disabled = rows.length === 0;
+      btnRecPause.disabled = !logging;
+      btnRecClear.disabled = rows.length === 0;
+    }
+
+    function startRec(){
+      if(!started){ alert('まず「センサ許可 → 開始」を押してください。'); return; }
+      logging = true; paused = false; updateRecStat();
+    }
+    function pauseRec(){ paused = !paused; updateRecStat(); btnRecPause.textContent = paused ? '再開' : '一時停止'; }
+    function clearRec(){ if(confirm('記録データをすべて削除しますか？')){ rows.length = 0; updateRecStat(); } }
+
+    function downloadCSV(){
+      const header = 'time_iso,elapsed_ms,acc_x,acc_y,acc_z,accG_x,accG_y,accG_z,rot_alpha,rot_beta,rot_gamma,interval_ms\n';
+      const blob = new Blob([header + rows.join('\n') + '\n'], {type:'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replaceAll(':','-');
+      a.href = url; a.download = `sensor_log_${ts}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    // ====== イベント結線 ======
+    btnStart.addEventListener('click', startSensors);
+    btnStop.addEventListener('click', stopSensors);
+    btnRec.addEventListener('click', startRec);
+    btnRecPause.addEventListener('click', pauseRec);
+    btnRecClear.addEventListener('click', clearRec);
+    btnDownload.addEventListener('click', downloadCSV);
+
+    document.addEventListener('visibilitychange', ()=>{
+      if(document.hidden && logging && pauseWhenHidden.checked){ paused = true; updateRecStat(); }
+    });
+
+    // 初回描画
+    drawPlot();
+  </script>
+</body>
+</html>
